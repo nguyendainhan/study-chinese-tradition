@@ -58,6 +58,12 @@ export interface RewardStats {
   freezeStreakInventory?: number; // Khiên Khóa Thời Gian (Freeze Streak)
 }
 
+export interface VocabMeaningOverride {
+  vietnamese: string;
+  hanViet?: string;
+  updatedAt: string;
+}
+
 export interface UserAccountData {
   userId: string;
   username: string;
@@ -72,6 +78,7 @@ export interface UserAccountData {
   reviewStats: Record<string, WordReviewStat>;
   rewardStats: RewardStats;
   dailyPlan: DailyProgressState;
+  vocabOverrides?: Record<string, VocabMeaningOverride>; // wordId -> người dùng tự sửa nghĩa tiếng Việt / Hán Việt
 }
 
 export interface CloudSyncConfig {
@@ -87,6 +94,41 @@ export const DEFAULT_SUPABASE_PUBLIC_KEY = 'sb_publishable_3I8H0E5dE11UZC2EEbDR8
 const ACCOUNTS_DB_KEY = 'formosa_accounts_db_v1';
 const CURRENT_SESSION_USER_ID_KEY = 'formosa_current_user_id_v1';
 const CLOUD_CONFIG_KEY = 'formosa_supabase_cloud_config_v1';
+const GUEST_VOCAB_OVERRIDES_KEY = 'formosa_vocab_overrides_v1';
+
+export function loadGuestVocabOverrides(): Record<string, VocabMeaningOverride> {
+  try {
+    const raw = localStorage.getItem(GUEST_VOCAB_OVERRIDES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveGuestVocabOverrides(overrides: Record<string, VocabMeaningOverride>): void {
+  try {
+    localStorage.setItem(GUEST_VOCAB_OVERRIDES_KEY, JSON.stringify(overrides));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function applyVocabOverridesToWords<
+  T extends { id: string; vietnamese: string; hanViet: string }
+>(words: T[], overrides?: Record<string, VocabMeaningOverride>): T[] {
+  if (!overrides || Object.keys(overrides).length === 0) return words;
+  return words.map((w) => {
+    const ov = overrides[w.id];
+    if (!ov) return w;
+    return {
+      ...w,
+      vietnamese: ov.vietnamese.trim() ? ov.vietnamese.trim() : w.vietnamese,
+      hanViet: ov.hanViet && ov.hanViet.trim() ? ov.hanViet.trim() : w.hanViet,
+    };
+  });
+}
 
 export function getTodayDateString(): string {
   const d = new Date();
@@ -663,6 +705,18 @@ function mergeUserAccountVersions(localAcc: UserAccountData, cloudAcc: UserAccou
     ...(localAcc.reviewStats || {}),
     ...(cloudAcc.reviewStats || {}),
   };
+  const mergedVocabOverrides: Record<string, VocabMeaningOverride> = {
+    ...(cloudAcc.vocabOverrides || {}),
+  };
+  for (const [wordId, localOv] of Object.entries(localAcc.vocabOverrides || {})) {
+    const cloudOv = mergedVocabOverrides[wordId];
+    if (
+      !cloudOv ||
+      new Date(localOv.updatedAt || 0).getTime() >= new Date(cloudOv.updatedAt || 0).getTime()
+    ) {
+      mergedVocabOverrides[wordId] = localOv;
+    }
+  }
   const maxPoints = Math.max(
     localAcc.rewardStats?.totalPoints || 0,
     cloudAcc.rewardStats?.totalPoints || 0
@@ -684,6 +738,7 @@ function mergeUserAccountVersions(localAcc: UserAccountData, cloudAcc: UserAccou
     masteredAt: mergedMasteredAt,
     certifiedLevels: mergedCerts,
     reviewStats: mergedReviewStats,
+    vocabOverrides: mergedVocabOverrides,
     rewardStats: {
       ...(newer.rewardStats || createDefaultRewardStats()),
       totalPoints: maxPoints,

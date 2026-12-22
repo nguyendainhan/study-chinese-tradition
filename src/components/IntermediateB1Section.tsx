@@ -4,6 +4,8 @@ import { Tocfl8000Word } from './Tocfl8000StudySection';
 import { speakTaiwanMandarin } from '../utils/speech';
 import {
   CloudSavedText,
+  VocabMeaningOverride,
+  applyVocabOverridesToWords,
   fetchSavedTextsFromCloud,
   saveTextNoteToCloud,
   getCurrentUserAccount,
@@ -28,6 +30,7 @@ import {
 
 interface IntermediateB1SectionProps {
   showZhuyin: boolean;
+  vocabOverrides?: Record<string, VocabMeaningOverride>;
 }
 
 const LEVEL_COLORS: Record<string, string> = {
@@ -40,7 +43,10 @@ const LEVEL_COLORS: Record<string, string> = {
   level5: 'bg-rose-100 text-rose-900 border-rose-300',
 };
 
-export const IntermediateB1Section: React.FC<IntermediateB1SectionProps> = ({ showZhuyin }) => {
+export const IntermediateB1Section: React.FC<IntermediateB1SectionProps> = ({
+  showZhuyin,
+  vocabOverrides,
+}) => {
   const [tocflWords, setTocflWords] = useState<Tocfl8000Word[]>([]);
   const [subTab, setSubTab] = useState<'passages' | 'smart-reader' | 'grammar'>('passages');
 
@@ -90,16 +96,17 @@ export const IntermediateB1Section: React.FC<IntermediateB1SectionProps> = ({ sh
     });
   }, [activeUsername]);
 
-  // Fast lookup map from traditional Chinese word -> Tocfl8000Word
+  // Fast lookup map from traditional Chinese word -> Tocfl8000Word (with user overrides applied)
   const wordMap = useMemo(() => {
+    const effectiveWords = applyVocabOverridesToWords(tocflWords, vocabOverrides);
     const map = new Map<string, Tocfl8000Word>();
-    for (const w of tocflWords) {
+    for (const w of effectiveWords) {
       if (!map.has(w.traditional)) {
         map.set(w.traditional, w);
       }
     }
     return map;
-  }, [tocflWords]);
+  }, [tocflWords, vocabOverrides]);
 
   // Greedy longest-match tokenizer using the 7,517 TOCFL dictionary
   const tokenizeChineseText = (text: string) => {

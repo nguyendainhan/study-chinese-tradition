@@ -4,6 +4,10 @@ import { FULL_TAIWAN_SCENARIOS, TAIWAN_SLANG_DICTIONARY } from '../data/taiwanDi
 import { Tocfl8000Word } from './Tocfl8000StudySection';
 import { speakTaiwanMandarin } from '../utils/speech';
 import {
+  VocabMeaningOverride,
+  applyVocabOverridesToWords,
+} from '../utils/userAccountDb';
+import {
   Volume2,
   Coffee,
   Sparkles,
@@ -16,6 +20,7 @@ import {
 
 interface TaiwanLifeSectionProps {
   showZhuyin: boolean;
+  vocabOverrides?: Record<string, VocabMeaningOverride>;
 }
 
 const SUGAR_LEVELS = [
@@ -69,7 +74,10 @@ const CONTEXT_SENTENCE_TEMPLATES: Record<string, (word: string) => { zh: string;
   }),
 };
 
-export const TaiwanLifeSection: React.FC<TaiwanLifeSectionProps> = ({ showZhuyin }) => {
+export const TaiwanLifeSection: React.FC<TaiwanLifeSectionProps> = ({
+  showZhuyin,
+  vocabOverrides,
+}) => {
   const [subTab, setSubTab] = useState<'scenarios' | 'context-speak' | 'slang' | 'bubble-tea'>('scenarios');
   const [selectedScenarioId, setSelectedScenarioId] = useState<string>(FULL_TAIWAN_SCENARIOS[0].id);
 
@@ -97,8 +105,13 @@ export const TaiwanLifeSection: React.FC<TaiwanLifeSectionProps> = ({ showZhuyin
       .catch(() => {});
   }, []);
 
+  const effectiveTocflWords = useMemo(
+    () => applyVocabOverridesToWords(tocflWords, vocabOverrides),
+    [tocflWords, vocabOverrides]
+  );
+
   const domainWords = useMemo(() => {
-    return tocflWords.filter((w) => {
+    return effectiveTocflWords.filter((w) => {
       const matchDomain = w.context === selectedDomain;
       const q = domainSearch.trim().toLowerCase();
       if (!q) return matchDomain;
@@ -110,7 +123,7 @@ export const TaiwanLifeSection: React.FC<TaiwanLifeSectionProps> = ({ showZhuyin
           w.english.toLowerCase().includes(q))
       );
     });
-  }, [tocflWords, selectedDomain, domainSearch]);
+  }, [effectiveTocflWords, selectedDomain, domainSearch]);
 
   const activeScenario =
     FULL_TAIWAN_SCENARIOS.find((s) => s.id === selectedScenarioId) || FULL_TAIWAN_SCENARIOS[0];

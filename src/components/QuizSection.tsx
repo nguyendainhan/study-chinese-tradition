@@ -9,6 +9,8 @@ import {
   DailyProgressState,
   BatchScoreRecord,
   SRSRating,
+  VocabMeaningOverride,
+  applyVocabOverridesToWords,
   calculateNextSRS,
   getSRSPredictedInterval,
   computeWeeklyDiligence,
@@ -42,6 +44,9 @@ import {
   Shuffle,
   AlertTriangle,
   Target,
+  Pencil,
+  Check,
+  Undo2,
 } from 'lucide-react';
 import { isVietnameseMeaningMatch } from '../utils/vietnameseMatch';
 
@@ -53,6 +58,9 @@ interface QuizSectionProps {
   onBulkUpdateMastered?: (ids: string[]) => void;
   certifiedLevels?: Record<string, LevelCertificationRecord>;
   onCertifyLevel?: (cert: LevelCertificationRecord, allLevelWordIds: string[]) => void;
+  vocabOverrides?: Record<string, VocabMeaningOverride>;
+  onSaveVocabOverride?: (wordId: string, vietnamese: string, hanViet?: string) => void;
+  onResetVocabOverride?: (wordId: string) => void;
   userRewardStats?: RewardStats;
   userReviewStats?: Record<string, WordReviewStat>;
   userDailyPlan?: DailyProgressState;
@@ -188,17 +196,39 @@ export const QuizSection: React.FC<QuizSectionProps> = ({
   onBulkUpdateMastered,
   certifiedLevels = {},
   onCertifyLevel,
+  vocabOverrides = {},
+  onSaveVocabOverride,
+  onResetVocabOverride,
   userRewardStats,
   userReviewStats,
   userDailyPlan,
   onUpdateQuizAccountStats,
   onGoToStudyTab,
 }) => {
-  const [words, setWords] = useState<Tocfl8000Word[]>([]);
+  const [rawWords, setRawWords] = useState<Tocfl8000Word[]>([]);
   const [levels, setLevels] = useState<TocflLevelMeta[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [certifyingLevelCode, setCertifyingLevelCode] = useState<string | null>(null);
   const [selectedLessonLevelCode, setSelectedLessonLevelCode] = useState<string>('novice2');
+
+  // Inline meaning edit state during quiz review
+  const [isEditingCurrentMeaning, setIsEditingCurrentMeaning] = useState<boolean>(false);
+  const [editCurrentVi, setEditCurrentVi] = useState<string>('');
+  const [editCurrentHanViet, setEditCurrentHanViet] = useState<string>('');
+  const [meaningSavedBanner, setMeaningSavedBanner] = useState<boolean>(false);
+
+  const words = useMemo(
+    () => applyVocabOverridesToWords(rawWords, vocabOverrides),
+    [rawWords, vocabOverrides]
+  );
+
+  const wordById = useMemo(() => {
+    const map = new Map<string, Tocfl8000Word>();
+    for (const w of words) {
+      map.set(w.id, w);
+    }
+    return map;
+  }, [words]);
 
   // Option: Include today's newly mastered words vs only older words learned before today
   const [includeTodayNewWords, setIncludeTodayNewWords] = useState<boolean>(() => {
@@ -374,7 +404,7 @@ export const QuizSection: React.FC<QuizSectionProps> = ({
     fetch('/tocfl_8000_full.json')
       .then((r) => r.json())
       .then((data) => {
-        setWords(data.words || []);
+        setRawWords(data.words || []);
         setLevels(data.levels || []);
         setLoading(false);
       })
@@ -548,10 +578,14 @@ export const QuizSection: React.FC<QuizSectionProps> = ({
 
   const safeBatchIdx = Math.max(0, Math.min(activeBatchIdx, reviewBatches.length - 1));
   // When in an active quiz session, strictly lock questions to activeBatchQuestions so questions never mutate mid-quiz!
-  const currentBatchQuestions =
-    isPlayingQuiz && activeBatchQuestions.length > 0
-      ? activeBatchQuestions
-      : reviewBatches[safeBatchIdx] || [];
+  // Map through wordById so user meaning edits reflect immediately without re-shuffling.
+  const currentBatchQuestions = useMemo(() => {
+    const locked =
+      isPlayingQuiz && activeBatchQuestions.length > 0
+        ? activeBatchQuestions
+        : reviewBatches[safeBatchIdx] || [];
+    return locked.map((q) => wordById.get(q.id) || q);
+  }, [isPlayingQuiz, activeBatchQuestions, reviewBatches, safeBatchIdx, wordById]);
   const currentQuestion = currentBatchQuestions[currentIdx] || currentBatchQuestions[0];
   const isCurrentQuestionAnswered = selectedOptionId !== null || isTypingSubmitted;
   if (
@@ -1127,6 +1161,8 @@ export const QuizSection: React.FC<QuizSectionProps> = ({
 
   const handleNextQuestion = () => {
     questionBaselineStatRef.current = null;
+    setIsEditingCurrentMeaning(false);
+    setMeaningSavedBanner(false);
     setTypedAnswer('');
     setIsTypingSubmitted(false);
     setTypingResult(null);
@@ -2747,6 +2783,118 @@ export const QuizSection: React.FC<QuizSectionProps> = ({
 
               {selectedOptionId && (
                 <div className="space-y-3 pt-3 border-t border-slate-100">
+                  {/* Quick Inline Meaning Editor */}
+                  {onSaveVocabOverride && (
+                    <div className="bg-indigo-50/50 border border-indigo-200/80 rounded-2xl p-3">
+                      {isEditingCurrentMeaning ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const cleanVi = editCurrentVi.trim();
+                            if (!cleanVi) return;
+                            onSaveVocabOverride(
+                              currentQuestion.id,
+                              cleanVi,
+                              editCurrentHanViet.trim()
+                            );
+                            setIsEditingCurrentMeaning(false);
+                            setMeaningSavedBanner(true);
+                            setTimeout(() => setMeaningSavedBanner(false), 2200);
+                          }}
+                          className="space-y-2"
+                        >
+                          <div className="text-[11px] font-bold text-indigo-900">
+                            ✏️ Chỉnh sửa nghĩa của từ &quot;{currentQuestion.rawWord}&quot; ({currentQuestion.pinyin}):
+                          </div>
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editCurrentVi}
+                            onChange={(e) => setEditCurrentVi(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') setIsEditingCurrentMeaning(false);
+                            }}
+                            placeholder="Nhập nghĩa tiếng Việt (nhiều nghĩa cách nhau bằng dấu , hoặc ;)..."
+                            className="w-full px-3 py-1.5 rounded-xl border border-indigo-300 focus:border-indigo-500 text-xs font-semibold text-slate-900 outline-none bg-white"
+                          />
+                          <input
+                            type="text"
+                            value={editCurrentHanViet}
+                            onChange={(e) => setEditCurrentHanViet(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') setIsEditingCurrentMeaning(false);
+                            }}
+                            placeholder="Âm Hán Việt (tuỳ chọn)..."
+                            className="w-full px-3 py-1 rounded-xl border border-slate-200 focus:border-indigo-400 text-[11px] text-slate-700 outline-none bg-white"
+                          />
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="submit"
+                                disabled={!editCurrentVi.trim()}
+                                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-bold"
+                              >
+                                <Check className="w-3.5 h-3.5" /> Lưu nghĩa mới
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setIsEditingCurrentMeaning(false)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold"
+                              >
+                                <X className="w-3.5 h-3.5" /> Hủy
+                              </button>
+                            </div>
+                            {vocabOverrides[currentQuestion.id] && onResetVocabOverride && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onResetVocabOverride(currentQuestion.id);
+                                  setIsEditingCurrentMeaning(false);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-semibold"
+                              >
+                                <Undo2 className="w-3.5 h-3.5" /> Khôi phục gốc
+                              </button>
+                            )}
+                          </div>
+                        </form>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
+                            <span>
+                              Nghĩa từ điển:{' '}
+                              <strong className="text-slate-900">
+                                {getDisplayMeaning(currentQuestion)}
+                              </strong>
+                            </span>
+                            {vocabOverrides[currentQuestion.id] && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">
+                                ✎ Đã tự sửa
+                              </span>
+                            )}
+                            {meaningSavedBanner && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                                ✓ Đã lưu nghĩa mới
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditCurrentVi(currentQuestion.vietnamese || '');
+                              setEditCurrentHanViet(currentQuestion.hanViet || '');
+                              setIsEditingCurrentMeaning(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-semibold transition shrink-0"
+                            title="Nếu nghĩa tiếng Việt chưa chuẩn, bấm để tự sửa và lưu lại"
+                          >
+                            <Pencil className="w-3 h-3" /> Sửa nghĩa từ này
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* SRS Rating Bar */}
                   <div className="bg-slate-50 border border-slate-200/90 rounded-2xl p-3.5 space-y-2">
                     <div className="flex flex-wrap items-center justify-between text-xs font-bold text-slate-700 gap-1">

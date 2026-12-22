@@ -14,6 +14,7 @@ import { getUserCurrentRealm, getUserStarCoins } from './utils/cultivationRealm'
 import {
   UserAccountData,
   LevelCertificationRecord,
+  VocabMeaningOverride,
   getCurrentUserAccount,
   updateUserAccountData,
   logoutUserAccount,
@@ -22,6 +23,8 @@ import {
   saveCustomVocabToCloud,
   saveExamLogToCloud,
   getTodayDateString,
+  loadGuestVocabOverrides,
+  saveGuestVocabOverrides,
 } from './utils/userAccountDb';
 import {
   GraduationCap,
@@ -155,6 +158,14 @@ export function App() {
     }
   });
 
+  const [guestVocabOverrides, setGuestVocabOverrides] = useState<
+    Record<string, VocabMeaningOverride>
+  >(() => loadGuestVocabOverrides());
+
+  useEffect(() => {
+    saveGuestVocabOverrides(guestVocabOverrides);
+  }, [guestVocabOverrides]);
+
   useEffect(() => {
     try {
       localStorage.setItem('formosa_guest_mastered_at', JSON.stringify(guestMasteredAt));
@@ -187,10 +198,63 @@ export function App() {
     }
   }, [guestCertifiedLevels]);
 
-  // Active user's masteredIds & certifiedLevels (strictly isolated per logged-in user)
+  // Active user's masteredIds, certifiedLevels & vocabOverrides (strictly isolated per logged-in user)
   const masteredIds = currentUser ? currentUser.masteredIds : guestMasteredIds;
   const certifiedLevels = currentUser ? currentUser.certifiedLevels || {} : guestCertifiedLevels;
   const masteredAt = currentUser ? currentUser.masteredAt || {} : guestMasteredAt;
+  const vocabOverrides = currentUser
+    ? currentUser.vocabOverrides || {}
+    : guestVocabOverrides;
+
+  const handleSaveVocabOverride = (
+    wordId: string,
+    vietnamese: string,
+    hanViet?: string
+  ) => {
+    const cleanVi = vietnamese.trim();
+    const cleanHv = hanViet !== undefined ? hanViet.trim() : undefined;
+    if (!cleanVi) return;
+    const entry: VocabMeaningOverride = {
+      vietnamese: cleanVi,
+      ...(cleanHv ? { hanViet: cleanHv } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    if (currentUser) {
+      const updated = updateUserAccountData(currentUser.userId, (prev) => ({
+        ...prev,
+        vocabOverrides: {
+          ...(prev.vocabOverrides || {}),
+          [wordId]: entry,
+        },
+      }));
+      if (updated) setCurrentUser(updated);
+    } else {
+      setGuestVocabOverrides((prev) => ({
+        ...prev,
+        [wordId]: entry,
+      }));
+    }
+  };
+
+  const handleResetVocabOverride = (wordId: string) => {
+    if (currentUser) {
+      const updated = updateUserAccountData(currentUser.userId, (prev) => {
+        const next = { ...(prev.vocabOverrides || {}) };
+        delete next[wordId];
+        return {
+          ...prev,
+          vocabOverrides: next,
+        };
+      });
+      if (updated) setCurrentUser(updated);
+    } else {
+      setGuestVocabOverrides((prev) => {
+        const next = { ...prev };
+        delete next[wordId];
+        return next;
+      });
+    }
+  };
 
   const updateMasteredIds = (nextIds: string[]) => {
     const todayStr = getTodayDateString();
@@ -566,6 +630,9 @@ export function App() {
             onBulkUpdateMastered={updateMasteredIds}
             certifiedLevels={certifiedLevels}
             onCertifyLevel={handleCertifyLevel}
+            vocabOverrides={vocabOverrides}
+            onSaveVocabOverride={handleSaveVocabOverride}
+            onResetVocabOverride={handleResetVocabOverride}
           />
         )}
 
@@ -584,10 +651,14 @@ export function App() {
         {activeTab === 'zhuyin-chart' && <ZhuyinChartSection />}
 
         {/* TAB 4: INTERMEDIATE TOCFL B1 */}
-        {activeTab === 'b1-reading' && <IntermediateB1Section showZhuyin={showZhuyin} />}
+        {activeTab === 'b1-reading' && (
+          <IntermediateB1Section showZhuyin={showZhuyin} vocabOverrides={vocabOverrides} />
+        )}
 
         {/* TAB 5: TAIWAN REAL-LIFE COMMUNICATION */}
-        {activeTab === 'taiwan-life' && <TaiwanLifeSection showZhuyin={showZhuyin} />}
+        {activeTab === 'taiwan-life' && (
+          <TaiwanLifeSection showZhuyin={showZhuyin} vocabOverrides={vocabOverrides} />
+        )}
 
         {/* TAB 6: SPEAKING PRACTICE AI */}
         {activeTab === 'speaking' && <SpeakingPracticeSection showZhuyin={showZhuyin} />}
@@ -605,6 +676,9 @@ export function App() {
             onBulkUpdateMastered={updateMasteredIds}
             certifiedLevels={certifiedLevels}
             onCertifyLevel={handleCertifyLevel}
+            vocabOverrides={vocabOverrides}
+            onSaveVocabOverride={handleSaveVocabOverride}
+            onResetVocabOverride={handleResetVocabOverride}
             userRewardStats={currentUser?.rewardStats}
             userReviewStats={currentUser?.reviewStats}
             userDailyPlan={currentUser?.dailyPlan}

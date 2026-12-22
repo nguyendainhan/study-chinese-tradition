@@ -3,6 +3,8 @@ import { StrokeWriterPanel } from './StrokeWriterModal';
 import { LevelCertificationModal } from './LevelCertificationModal';
 import {
   LevelCertificationRecord,
+  VocabMeaningOverride,
+  applyVocabOverridesToWords,
   fetchViTranslationsFromCloud,
   saveViTranslationsToCloud,
 } from '../utils/userAccountDb';
@@ -27,6 +29,10 @@ import {
   ArrowLeftRight,
   ShieldCheck,
   Keyboard,
+  Pencil,
+  Check,
+  X,
+  Undo2,
 } from 'lucide-react';
 import { isVietnameseMeaningMatch } from '../utils/vietnameseMatch';
 
@@ -72,6 +78,9 @@ interface Tocfl8000StudySectionProps {
   certifiedLevels?: Record<string, LevelCertificationRecord>;
   onCertifyLevel?: (cert: LevelCertificationRecord, allLevelWordIds: string[]) => void;
   extraCustomWords?: Tocfl8000Word[];
+  vocabOverrides?: Record<string, VocabMeaningOverride>;
+  onSaveVocabOverride?: (wordId: string, vietnamese: string, hanViet?: string) => void;
+  onResetVocabOverride?: (wordId: string) => void;
 }
 
 const BATCH_SIZE = 20;
@@ -152,6 +161,9 @@ export const Tocfl8000StudySection: React.FC<Tocfl8000StudySectionProps> = ({
   certifiedLevels = {},
   onCertifyLevel,
   extraCustomWords = [],
+  vocabOverrides = {},
+  onSaveVocabOverride,
+  onResetVocabOverride,
 }) => {
   const [words, setWords] = useState<Tocfl8000Word[]>([]);
   const [levels, setLevels] = useState<TocflLevelMeta[]>([]);
@@ -165,6 +177,13 @@ export const Tocfl8000StudySection: React.FC<Tocfl8000StudySectionProps> = ({
   const [selectedBatchIdx, setSelectedBatchIdx] = useState<number>(0);
   const [selectedWordIndexInBatch, setSelectedWordIndexInBatch] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [onlyEditedWords, setOnlyEditedWords] = useState<boolean>(false);
+
+  // Inline meaning editing state (Flashcard / Table / Batch Quiz)
+  const [editingWordId, setEditingWordId] = useState<string | null>(null);
+  const [editViInput, setEditViInput] = useState<string>('');
+  const [editHanVietInput, setEditHanVietInput] = useState<string>('');
+  const [justSavedWordId, setJustSavedWordId] = useState<string | null>(null);
 
   // Study Mode within the current 20-word lesson: 'flashcard' | 'table' | 'batch-quiz' | 'cross-strait'
   const [studyMode, setStudyMode] = useState<'flashcard' | 'table' | 'batch-quiz' | 'cross-strait'>('flashcard');
@@ -229,10 +248,68 @@ export const Tocfl8000StudySection: React.FC<Tocfl8000StudySectionProps> = ({
     }
   }, [viCache]);
 
-  const combinedWords = useMemo(() => {
+  const baseCombinedWords = useMemo(() => {
     if (extraCustomWords.length === 0) return words;
     return [...extraCustomWords, ...words];
   }, [words, extraCustomWords]);
+
+  const originalWordById = useMemo(() => {
+    const map = new Map<string, Tocfl8000Word>();
+    for (const w of baseCombinedWords) {
+      map.set(w.id, w);
+    }
+    return map;
+  }, [baseCombinedWords]);
+
+  const combinedWords = useMemo(
+    () => applyVocabOverridesToWords(baseCombinedWords, vocabOverrides),
+    [baseCombinedWords, vocabOverrides]
+  );
+
+  const combinedWordById = useMemo(() => {
+    const map = new Map<string, Tocfl8000Word>();
+    for (const w of combinedWords) {
+      map.set(w.id, w);
+    }
+    return map;
+  }, [combinedWords]);
+
+  const editedWordsCount = useMemo(
+    () => Object.keys(vocabOverrides || {}).length,
+    [vocabOverrides]
+  );
+
+  const startEditingWord = (w: Tocfl8000Word) => {
+    setEditingWordId(w.id);
+    setEditViInput(w.vietnamese || viCache[w.traditional] || '');
+    setEditHanVietInput(w.hanViet || '');
+  };
+
+  const cancelEditingWord = () => {
+    setEditingWordId(null);
+    setEditViInput('');
+    setEditHanVietInput('');
+  };
+
+  const commitEditingWord = (w: Tocfl8000Word) => {
+    const cleanVi = editViInput.trim();
+    if (!cleanVi) return;
+    if (onSaveVocabOverride) {
+      onSaveVocabOverride(w.id, cleanVi, editHanVietInput.trim());
+    }
+    setEditingWordId(null);
+    setJustSavedWordId(w.id);
+    setTimeout(() => {
+      setJustSavedWordId((prev) => (prev === w.id ? null : prev));
+    }, 2200);
+  };
+
+  const resetEditingWord = (wordId: string) => {
+    if (onResetVocabOverride) {
+      onResetVocabOverride(wordId);
+    }
+    setEditingWordId(null);
+  };
 
   // Words filtered by Level
   const levelWords = useMemo(() => {
@@ -258,11 +335,14 @@ export const Tocfl8000StudySection: React.FC<Tocfl8000StudySectionProps> = ({
     return Array.from(map.values());
   }, [levelWords]);
 
-  // Words filtered by Level + Context + Search query
+  // Words filtered by Level + Context + Search query + Edited-only filter
   const filteredWords = useMemo(() => {
     let list = levelWords;
     if (selectedContext !== 'ALL') {
       list = list.filter((w) => w.contextLabel === selectedContext);
+    }
+    if (onlyEditedWords) {
+      list = list.filter((w) => Boolean(vocabOverrides[w.id]));
     }
     const q = searchQuery.trim().toLowerCase();
     if (q) {
@@ -277,7 +357,7 @@ export const Tocfl8000StudySection: React.FC<Tocfl8000StudySectionProps> = ({
       );
     }
     return list;
-  }, [levelWords, selectedContext, searchQuery]);
+  }, [levelWords, selectedContext, onlyEditedWords, vocabOverrides, searchQuery]);
 
   // Divide filteredWords into small study batches of 20 words
   const totalBatches = Math.max(1, Math.ceil(filteredWords.length / BATCH_SIZE));
@@ -426,18 +506,24 @@ export const Tocfl8000StudySection: React.FC<Tocfl8000StudySectionProps> = ({
     }
   };
 
-  // Auto-shuffle quiz questions whenever currentBatchWords changes
+  // Auto-shuffle quiz questions ONLY when the batch word IDs actually change (never mid-quiz on meaning edit)
+  const currentBatchKey = useMemo(
+    () => currentBatchWords.map((w) => w.id).join(','),
+    [currentBatchWords]
+  );
   useEffect(() => {
     if (currentBatchWords.length > 0) {
       setQuizQuestions(shuffleWordsWithDispersion(currentBatchWords, words));
     }
-  }, [currentBatchWords, words]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentBatchKey, words.length]);
 
   const handleLevelChange = (levelCode: string) => {
     setSelectedLevel(levelCode);
     setSelectedContext('ALL');
     setSelectedBatchIdx(0);
     setSelectedWordIndexInBatch(0);
+    setEditingWordId(null);
     resetBatchQuiz();
   };
 
@@ -445,34 +531,50 @@ export const Tocfl8000StudySection: React.FC<Tocfl8000StudySectionProps> = ({
     setSelectedContext(ctxLabel);
     setSelectedBatchIdx(0);
     setSelectedWordIndexInBatch(0);
+    setEditingWordId(null);
     resetBatchQuiz();
   };
 
-  // Quiz current question & 4 options from current batch / level
-  const effectiveQuizQuestions =
-    quizQuestions.length > 0 ? quizQuestions : currentBatchWords;
+  // Quiz current question & 4 options from current batch / level (always mapped to latest overrides)
+  const effectiveQuizQuestions = useMemo(() => {
+    const raw = quizQuestions.length > 0 ? quizQuestions : currentBatchWords;
+    return raw.map((q) => combinedWordById.get(q.id) || q);
+  }, [quizQuestions, currentBatchWords, combinedWordById]);
+
   const currentQuizWord =
     effectiveQuizQuestions[quizIdx] || effectiveQuizQuestions[0] || null;
 
   const quizOptions = useMemo(() => {
     if (!currentQuizWord) return [];
+    const normalizeKey = (w: Tocfl8000Word) =>
+      (w.vietnamese || viCache[w.traditional] || w.english || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[\s\p{P}]/gu, '');
+
     const pool = currentBatchWords.length >= 4 ? currentBatchWords : levelWords;
-    const others = pool.filter((w) => w.id !== currentQuizWord.id);
     const picked: Tocfl8000Word[] = [];
-    const usedIndices = new Set<number>();
-    for (let i = 0; i < 3 && i < others.length; i++) {
-      let idx = (quizIdx * 7 + i * 13 + currentQuizWord.id.length * 11) % others.length;
-      while (usedIndices.has(idx) && usedIndices.size < others.length) {
-        idx = (idx + 1) % others.length;
+    const startIdx = (quizIdx * 7 + currentQuizWord.id.length * 11) % Math.max(1, pool.length);
+    for (let step = 0; step < pool.length && picked.length < 3; step++) {
+      const idx = (startIdx + step * 13) % pool.length;
+      const cand = pool[idx];
+      if (!cand) continue;
+      const candKey = normalizeKey(cand);
+      const isDup = [currentQuizWord, ...picked].some(
+        (item) =>
+          item.id === cand.id ||
+          item.traditional.trim() === cand.traditional.trim() ||
+          (candKey && candKey === normalizeKey(item))
+      );
+      if (!isDup) {
+        picked.push(cand);
       }
-      usedIndices.add(idx);
-      picked.push(others[idx]);
     }
     const rawOptions = [currentQuizWord, ...picked];
     // Seeded shuffle so the correct answer is uniformly distributed among A, B, C, D (not always A!)
     const optSeed = `batch_quiz_opt_${currentQuizWord.id}_${quizIdx}_${safeBatchIdx}`;
     return shuffleWithSeed(rawOptions, optSeed);
-  }, [currentQuizWord, currentBatchWords, levelWords, quizIdx, safeBatchIdx]);
+  }, [currentQuizWord, currentBatchWords, levelWords, quizIdx, safeBatchIdx, viCache]);
 
   if (loading) {
     return (
@@ -515,20 +617,47 @@ export const Tocfl8000StudySection: React.FC<Tocfl8000StudySectionProps> = ({
             )}
           </div>
 
-          {/* Quick Search */}
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2" />
-            <input
-              type="text"
-              placeholder="Tìm chữ Hán, Pinyin, nghĩa..."
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setSelectedBatchIdx(0);
-                setSelectedWordIndexInBatch(0);
-              }}
-              className="pl-9 pr-3 py-1.5 rounded-xl border border-slate-200 text-xs w-64 focus:outline-none focus:border-red-500"
-            />
+          {/* Quick Search & Edited Filter */}
+          <div className="flex flex-wrap items-center gap-2">
+            {editedWordsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const nextVal = !onlyEditedWords;
+                  setOnlyEditedWords(nextVal);
+                  if (nextVal) {
+                    setSelectedLevel('ALL');
+                    setSelectedContext('ALL');
+                  }
+                  setSelectedBatchIdx(0);
+                  setSelectedWordIndexInBatch(0);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                  onlyEditedWords
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                    : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+                }`}
+                title="Lọc nhanh các từ vựng bạn đã tự chỉnh sửa nghĩa"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                Đã tự sửa ({editedWordsCount})
+              </button>
+            )}
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2" />
+              <input
+                type="text"
+                placeholder="Tìm chữ Hán, Pinyin, nghĩa..."
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setSelectedBatchIdx(0);
+                  setSelectedWordIndexInBatch(0);
+                }}
+                className="pl-9 pr-3 py-1.5 rounded-xl border border-slate-200 text-xs w-64 focus:outline-none focus:border-red-500"
+              />
+            </div>
           </div>
         </div>
 
@@ -901,14 +1030,127 @@ export const Tocfl8000StudySection: React.FC<Tocfl8000StudySectionProps> = ({
 
                 {/* Meanings: Vietnamese + English CC-CEDICT */}
                 <div className="pt-4 border-t border-amber-200/60 text-left space-y-2.5">
-                  <div className="bg-white p-3.5 rounded-xl border border-amber-200/80">
-                    <span className="text-[11px] font-bold uppercase text-emerald-700 block">
-                      🇻🇳 Nghĩa Tiếng Việt
-                    </span>
-                    {displayedVietnamese ? (
-                      <p className="text-base font-bold text-slate-900 mt-0.5">
-                        {displayedVietnamese}
-                      </p>
+                  <div className="bg-white p-3.5 rounded-xl border border-amber-200/80 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-bold uppercase text-emerald-700">
+                          🇻🇳 Nghĩa Tiếng Việt
+                        </span>
+                        {vocabOverrides[currentWord.id] && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            ✎ Đã tự sửa
+                          </span>
+                        )}
+                        {justSavedWordId === currentWord.id && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                            ✓ Đã lưu
+                          </span>
+                        )}
+                      </div>
+
+                      {onSaveVocabOverride && editingWordId !== currentWord.id && (
+                        <button
+                          type="button"
+                          onClick={() => startEditingWord(currentWord)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 hover:border-indigo-200 text-[11px] font-semibold transition"
+                          title="Tự sửa nghĩa tiếng Việt hoặc âm Hán Việt của từ này"
+                        >
+                          <Pencil className="w-3 h-3" /> Sửa nghĩa
+                        </button>
+                      )}
+                    </div>
+
+                    {editingWordId === currentWord.id ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          commitEditingWord(currentWord);
+                        }}
+                        className="space-y-2.5 pt-1"
+                      >
+                        <div>
+                          <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                            Nghĩa tiếng Việt của bạn (nhiều nghĩa cách nhau bằng dấu phẩy <code>,</code> hoặc <code>;</code>):
+                          </label>
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editViInput}
+                            onChange={(e) => setEditViInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') cancelEditingWord();
+                            }}
+                            placeholder="Ví dụ: bác trai, bác (anh của bố)..."
+                            className="w-full px-3 py-2 rounded-xl border border-indigo-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 text-sm font-semibold text-slate-900 outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-[11px] font-semibold text-slate-500 block mb-1">
+                            Âm Hán Việt (tuỳ chọn):
+                          </label>
+                          <input
+                            type="text"
+                            value={editHanVietInput}
+                            onChange={(e) => setEditHanVietInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') cancelEditingWord();
+                            }}
+                            placeholder="Ví dụ: bá phụ..."
+                            className="w-full px-3 py-1.5 rounded-xl border border-slate-200 focus:border-indigo-400 text-xs font-medium text-slate-800 outline-none"
+                          />
+                        </div>
+
+                        {vocabOverrides[currentWord.id] && originalWordById.get(currentWord.id)?.vietnamese && (
+                          <p className="text-[11px] text-slate-500">
+                            Nghĩa gốc từ điển:{' '}
+                            <span className="italic">{originalWordById.get(currentWord.id)?.vietnamese}</span>
+                          </p>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="submit"
+                              disabled={!editViInput.trim()}
+                              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-bold transition shadow-sm"
+                            >
+                              <Check className="w-3.5 h-3.5" /> Lưu nghĩa mới
+                            </button>
+                            <button
+                              type="button"
+                              onClick={cancelEditingWord}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition"
+                            >
+                              <X className="w-3.5 h-3.5" /> Hủy
+                            </button>
+                          </div>
+
+                          {vocabOverrides[currentWord.id] && onResetVocabOverride && (
+                            <button
+                              type="button"
+                              onClick={() => resetEditingWord(currentWord.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-semibold transition"
+                              title="Khôi phục lại nghĩa mặc định của từ điển"
+                            >
+                              <Undo2 className="w-3.5 h-3.5" /> Khôi phục gốc
+                            </button>
+                          )}
+                        </div>
+                      </form>
+                    ) : displayedVietnamese ? (
+                      <div>
+                        <p className="text-base font-bold text-slate-900 mt-0.5">
+                          {displayedVietnamese}
+                        </p>
+                        {vocabOverrides[currentWord.id] &&
+                          originalWordById.get(currentWord.id)?.vietnamese &&
+                          originalWordById.get(currentWord.id)?.vietnamese !== displayedVietnamese && (
+                            <p className="text-[11px] text-slate-400 mt-1">
+                              Nghĩa gốc: {originalWordById.get(currentWord.id)?.vietnamese}
+                            </p>
+                          )}
+                      </div>
                     ) : isTranslatingVi ? (
                       <p className="text-xs text-slate-500 flex items-center gap-1.5 mt-1">
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
@@ -1053,11 +1295,95 @@ export const Tocfl8000StudySection: React.FC<Tocfl8000StudySectionProps> = ({
                         {w.hanViet}
                       </td>
                       <td className="py-3 px-4">
-                        {viText && (
-                          <div className="font-semibold text-slate-900 text-sm">{viText}</div>
-                        )}
-                        {w.english && (
-                          <div className="text-xs text-slate-500">{w.english}</div>
+                        {editingWordId === w.id ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              commitEditingWord(w);
+                            }}
+                            className="space-y-1.5 min-w-[220px]"
+                          >
+                            <input
+                              type="text"
+                              autoFocus
+                              value={editViInput}
+                              onChange={(e) => setEditViInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') cancelEditingWord();
+                              }}
+                              placeholder="Nhập nghĩa tiếng Việt..."
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-300 focus:border-indigo-500 text-xs font-semibold text-slate-900 outline-none"
+                            />
+                            <input
+                              type="text"
+                              value={editHanVietInput}
+                              onChange={(e) => setEditHanVietInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') cancelEditingWord();
+                              }}
+                              placeholder="Âm Hán Việt (tuỳ chọn)..."
+                              className="w-full px-2.5 py-1 rounded-lg border border-slate-200 focus:border-indigo-400 text-[11px] text-slate-700 outline-none"
+                            />
+                            <div className="flex flex-wrap items-center gap-1">
+                              <button
+                                type="submit"
+                                disabled={!editViInput.trim()}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-[11px] font-bold"
+                              >
+                                <Check className="w-3 h-3" /> Lưu
+                              </button>
+                              <button
+                                type="button"
+                                onClick={cancelEditingWord}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold"
+                              >
+                                <X className="w-3 h-3" /> Hủy
+                              </button>
+                              {vocabOverrides[w.id] && onResetVocabOverride && (
+                                <button
+                                  type="button"
+                                  onClick={() => resetEditingWord(w.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-semibold"
+                                  title="Khôi phục nghĩa gốc"
+                                >
+                                  <Undo2 className="w-3 h-3" /> Gốc
+                                </button>
+                              )}
+                            </div>
+                          </form>
+                        ) : (
+                          <div className="space-y-0.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {viText && (
+                                  <span className="font-semibold text-slate-900 text-sm">{viText}</span>
+                                )}
+                                {vocabOverrides[w.id] && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                    ✎ Đã sửa
+                                  </span>
+                                )}
+                                {justSavedWordId === w.id && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                                    ✓ Đã lưu
+                                  </span>
+                                )}
+                              </div>
+                              {onSaveVocabOverride && (
+                                <button
+                                  type="button"
+                                  onClick={() => startEditingWord(w)}
+                                  className="p-1 rounded-lg text-slate-400 hover:text-indigo-700 hover:bg-indigo-50 transition shrink-0"
+                                  title="Sửa nghĩa tiếng Việt của từ này"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                            {w.english && (
+                              <div className="text-xs text-slate-500">{w.english}</div>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="py-3 px-4">
@@ -1352,15 +1678,94 @@ export const Tocfl8000StudySection: React.FC<Tocfl8000StudySectionProps> = ({
               )}
 
               {quizSelectedId && (
-                <div className="flex justify-end pt-2">
-                  <button
-                    onClick={handleNextBatchQuizQuestion}
-                    className="px-6 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition"
-                  >
-                    {quizIdx + 1 < effectiveQuizQuestions.length
-                      ? 'Câu tiếp theo →'
-                      : 'Hoàn thành & Lưu các từ đã thuộc ✓'}
-                  </button>
+                <div className="space-y-3 pt-2">
+                  {onSaveVocabOverride && (
+                    <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-3">
+                      {editingWordId === currentQuizWord.id ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            commitEditingWord(currentQuizWord);
+                          }}
+                          className="space-y-2"
+                        >
+                          <div className="text-[11px] font-bold text-indigo-800">
+                            ✏️ Sửa nghĩa từ &quot;{currentQuizWord.rawWord}&quot; ({currentQuizWord.pinyin}):
+                          </div>
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editViInput}
+                            onChange={(e) => setEditViInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') cancelEditingWord();
+                            }}
+                            placeholder="Nhập nghĩa tiếng Việt chuẩn xác hơn..."
+                            className="w-full px-3 py-1.5 rounded-xl border border-indigo-300 focus:border-indigo-500 text-xs font-semibold text-slate-900 outline-none bg-white"
+                          />
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="submit"
+                                disabled={!editViInput.trim()}
+                                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-bold"
+                              >
+                                <Check className="w-3.5 h-3.5" /> Lưu nghĩa
+                              </button>
+                              <button
+                                type="button"
+                                onClick={cancelEditingWord}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold"
+                              >
+                                <X className="w-3.5 h-3.5" /> Hủy
+                              </button>
+                            </div>
+                            {vocabOverrides[currentQuizWord.id] && onResetVocabOverride && (
+                              <button
+                                type="button"
+                                onClick={() => resetEditingWord(currentQuizWord.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-semibold"
+                              >
+                                <Undo2 className="w-3.5 h-3.5" /> Khôi phục gốc
+                              </button>
+                            )}
+                          </div>
+                        </form>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="text-slate-600">
+                            Nghĩa hiện tại: <strong className="text-slate-900">{getWordMeaning(currentQuizWord)}</strong>
+                            {justSavedWordId === currentQuizWord.id && (
+                              <span className="ml-2 text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                                ✓ Đã cập nhật
+                              </span>
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => startEditingWord(currentQuizWord)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 hover:border-indigo-200 font-semibold transition"
+                          >
+                            <Pencil className="w-3 h-3" /> Sửa nghĩa từ này
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex justify-end">
+                    <button
+                      onClick={() => {
+                        setEditingWordId(null);
+                        handleNextBatchQuizQuestion();
+                      }}
+                      className="px-6 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition"
+                    >
+                      {quizIdx + 1 < effectiveQuizQuestions.length
+                        ? 'Câu tiếp theo →'
+                        : 'Hoàn thành & Lưu các từ đã thuộc ✓'}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
